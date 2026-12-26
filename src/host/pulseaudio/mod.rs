@@ -460,6 +460,9 @@ impl DeviceTrait for Device {
             flags: protocol::stream::StreamFlags {
                 // Start the stream suspended.
                 start_corked: true,
+                // Local change: end the stream when its sink disappears instead
+                // of letting PulseAudio continue it on another sink.
+                no_move: true,
                 // When a fixed buffer size is requested, ask PA to configure
                 // the sink hardware to hit the requested latency end-to-end.
                 adjust_latency,
