@@ -626,11 +626,12 @@ fn make_playback_buffer_attr(
             protocol::stream::BufferAttr {
                 // Double-buffer: total buffer = 2 callback periods. With
                 // adjust_latency this becomes the end-to-end latency target,
-                // Minimum request = one callback period, ensuring the server
-                // always asks for exactly frame_count frames per call.
+                // Local change: minimum request = a quarter of the total, upstream
+                // uses half. PulseAudio gives the sink (total - 2 * request) / 2,
+                // so half leaves it no latency and it wakes thousands of times a second.
                 max_length: double_len,
                 target_length: double_len,
-                minimum_request_length: len,
+                minimum_request_length: len / 2,
                 ..Default::default()
             }
         }
