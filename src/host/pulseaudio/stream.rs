@@ -11,8 +11,8 @@ use portable_atomic::AtomicU64;
 #[cfg(target_has_atomic = "64")]
 use std::sync::atomic::AtomicU64;
 
+use futures::channel::oneshot;
 use futures::executor::block_on;
-use futures::FutureExt as _;
 use pulseaudio::{protocol, AsPlaybackSource};
 
 use crate::{
@@ -62,6 +62,8 @@ enum StreamInner {
 pub struct Stream {
     inner: StreamInner,
     workers: Vec<std::thread::JoinHandle<()>>,
+    // Ends the play_all driver thread when dropped.
+    stop_driver: Option<oneshot::Sender<()>>,
     latch: Latch,
 }
 
@@ -70,11 +72,14 @@ impl Drop for Stream {
         match &mut self.inner {
             StreamInner::Playback(stream, _, handle) => {
                 handle.cancel();
-                // Help the play_all driver thread terminate by
-                // queueing a delete, which causes the reactor to drop
-                // the source's eof_tx. We need to do this because
-                // poll_read always reports a non-empty buffer.
-                let _ = stream.clone().delete().now_or_never();
+                // Local change: wait for the answer to the delete, then stop
+                // the play_all driver thread ourselves. Upstream only queues
+                // the delete and relies on the reactor to drop the source's
+                // eof_tx. The reactor does not do that when the server
+                // answers with an error, which it does after the sink is
+                // gone, and the join below would then never return.
+                let _ = block_on(stream.clone().delete());
+                self.stop_driver = None;
             }
             StreamInner::Record(_, _, handle) => {
                 handle.cancel();
@@ -268,9 +273,12 @@ impl Stream {
         let mut latch = Latch::new();
         let waiter_driver = latch.waiter();
 
+        let (stop_driver, driver_stopped) = oneshot::channel::<()>();
         let driver_handle = std::thread::spawn(move || {
             waiter_driver.wait();
-            if let Err(e) = block_on(stream_clone.play_all()) {
+            let play_all = Box::pin(stream_clone.play_all());
+            let ended = block_on(futures::future::select(play_all, driver_stopped));
+            if let futures::future::Either::Left((Err(e), _)) = ended {
                 // A server playback error is expected when the client
                 // closes their stream. No need to report it back to
                 // the client.
@@ -329,6 +337,7 @@ impl Stream {
         Ok(Self {
             inner: StreamInner::Playback(stream, start, handle),
             workers: vec![driver_handle, latency_handle],
+            stop_driver: Some(stop_driver),
             latch,
         })
     }
@@ -464,6 +473,7 @@ impl Stream {
         Ok(Self {
             inner: StreamInner::Record(stream, start, handle),
             workers: vec![latency_handle],
+            stop_driver: None,
             latch,
         })
     }
