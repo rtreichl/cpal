@@ -161,7 +161,17 @@ impl Stream {
     {
         let start = Instant::now();
 
-        let current_latency_micros = Arc::new(AtomicU64::new(0));
+        // Local change: until the server reports a latency, assume the requested
+        // buffer. Zero would make the first audio start one buffer too early.
+        let initial_latency_micros = match params.buffer_attr.target_length {
+            u32::MAX => 0,
+            bytes => {
+                let spec = params.sample_spec;
+                let frame = spec.channels as u64 * spec.format.bytes_per_sample() as u64;
+                bytes as u64 * 1_000_000 / (frame * spec.sample_rate as u64)
+            }
+        };
+        let current_latency_micros = Arc::new(AtomicU64::new(initial_latency_micros));
         // Microseconds since stream creation at the time of the last latency poll, used
         // to interpolate the latency between polls.
         let last_poll_micros = Arc::new(AtomicU64::new(0));
